@@ -1,0 +1,63 @@
+name: Build NRO
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          fail() {
+            MSG=$(grep -iE "error|no rule|not found|no makefile|\*\*\*" /tmp/build.log | head -12 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=$1::$MSG"
+            cp /tmp/build.log "$GITHUB_WORKSPACE/build.log"
+            exit 1
+          }
+          install() {
+            dkp-pacman -Syu --noconfirm && dkp-pacman -S --noconfirm \
+              switch-glfw switch-mesa switch-libdrm_nouveau switch-glm \
+              switch-freetype switch-libarchive switch-bzip2 switch-liblzma switch-zlib
+          }
+          OK=0
+          : > /tmp/build.log
+          for i in 1 2 3; do
+            if [ $i -eq 3 ]; then
+              for f in $(grep -rl "pkg.devkitpro.org" /etc /opt/devkitpro/pacman 2>/dev/null); do
+                sed -i 's#pkg.devkitpro.org#downloads.devkitpro.org#g' "$f"
+              done
+            fi
+            install >> /tmp/build.log 2>&1 && { OK=1; break; }
+            sleep 20
+          done
+          [ $OK -eq 1 ] || fail "Package install failed"
+          MK=$(find . -name Makefile -not -path '*/external/*' -not -path '*/libs/*' | head -1)
+          [ -n "$MK" ] || { echo "no Makefile found in repo" > /tmp/build.log; fail "No Makefile"; }
+          cd "$(dirname "$MK")"
+          pwd
+          make -j$(nproc) > /tmp/build.log 2>&1 || fail "make failed in $(pwd)"
+          cp /tmp/build.log "$GITHUB_WORKSPACE/build.log"
+          cp *.nro "$GITHUB_WORKSPACE/"
+
+      - name: Upload NRO
+        uses: actions/upload-artifact@v4
+        with:
+          name: Frog_Explorer-nro
+          path: "*.nro"
+          if-no-files-found: error
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
